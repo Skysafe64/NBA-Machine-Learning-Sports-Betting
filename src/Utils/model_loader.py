@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
+from io import BytesIO
 import zipfile
 
 os.environ.setdefault("TF_USE_LEGACY_KERAS", "1")
@@ -34,20 +34,19 @@ def _rebuild_from_archive(path):
 
     with zipfile.ZipFile(path) as archive:
         config = json.loads(archive.read("config.json"))
-        tmp_dir = tempfile.mkdtemp()
-        archive.extract("model.weights.h5", tmp_dir)
-        weights_path = os.path.join(tmp_dir, "model.weights.h5")
+        weights_file = BytesIO(archive.read("model.weights.h5"))
 
     model = tf_keras.models.model_from_config(config)
     model.build(model.input_shape)
 
-    with h5py.File(weights_path, "r") as handle:
+    with h5py.File(weights_file, "r") as handle:
         layer_store = handle["_layer_checkpoint_dependencies"]
         for layer in model.layers:
-            if layer.name not in layer_store:
+            if not layer.weights:
                 continue
-            variables = layer_store[layer.name]["vars"]
-            weights = [variables[str(i)][()] for i in range(len(variables.keys()))]
-            if weights:
-                layer.set_weights(weights)
+            variables = layer_store.get(f"{layer.name}/vars")
+            expected = len(layer.weights)
+            if variables is None or set(variables) != {str(i) for i in range(expected)}:
+                raise ValueError(f"Missing or incompatible weights for layer {layer.name!r}")
+            layer.set_weights([variables[str(i)][()] for i in range(expected)])
     return model
